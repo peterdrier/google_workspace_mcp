@@ -139,7 +139,9 @@ def _extract_message_bodies(payload):
     return {"text": text_body, "html": html_body}
 
 
-def _format_body_content(text_body: str, html_body: str) -> str:
+def _format_body_content(
+    text_body: str, html_body: str, body_format: str = "text"
+) -> str:
     """
     Helper function to format message body content with HTML fallback and truncation.
     Detects useless text/plain fallbacks (e.g., "Your client does not support HTML").
@@ -147,6 +149,10 @@ def _format_body_content(text_body: str, html_body: str) -> str:
     Args:
         text_body: Plain text body content
         html_body: HTML body content
+        body_format: Output format for the body.
+            "text" (default) — plain text, HTML converted via simple tag stripping
+            "html" — raw HTML body preferred, falls back to text/plain
+            "both" — returns both with --- HTML BODY --- / --- TEXT BODY --- delimiters
 
     Returns:
         Formatted body content string
@@ -154,6 +160,30 @@ def _format_body_content(text_body: str, html_body: str) -> str:
     text_stripped = text_body.strip()
     html_stripped = html_body.strip()
 
+    if body_format == "html":
+        if html_stripped:
+            if len(html_stripped) > HTML_BODY_TRUNCATE_LIMIT:
+                return html_stripped[:HTML_BODY_TRUNCATE_LIMIT] + "\n\n[Content truncated...]"
+            return html_stripped
+        elif text_stripped:
+            return text_stripped
+        else:
+            return "[No readable content found]"
+
+    if body_format == "both":
+        parts = []
+        if html_stripped:
+            content = html_stripped
+            if len(content) > HTML_BODY_TRUNCATE_LIMIT:
+                content = content[:HTML_BODY_TRUNCATE_LIMIT] + "\n\n[Content truncated...]"
+            parts.append(f"--- HTML BODY ---\n{content}")
+        if text_stripped:
+            parts.append(f"--- TEXT BODY ---\n{text_stripped}")
+        if parts:
+            return "\n\n".join(parts)
+        return "[No readable content found]"
+
+    # Default: "text" — original behavior
     # Detect useless fallback: HTML comments in text, or HTML is 50x+ longer
     use_html = html_stripped and (
         not text_stripped
@@ -541,14 +571,21 @@ async def search_gmail_messages(
 )
 @require_google_service("gmail", "gmail_read")
 async def get_gmail_message_content(
-    service, message_id: str, user_google_email: str
+    service,
+    message_id: str,
+    user_google_email: str,
+    body_format: Literal["text", "html", "both"] = "text",
 ) -> str:
     """
-    Retrieves the full content (subject, sender, recipients, plain text body) of a specific Gmail message.
+    Retrieves the full content (subject, sender, recipients, body) of a specific Gmail message.
 
     Args:
         message_id (str): The unique ID of the Gmail message to retrieve.
         user_google_email (str): The user's Google email address. Required.
+        body_format (Literal["text", "html", "both"]): Body output format.
+            "text" (default) — plain text, HTML converted via tag stripping.
+            "html" — raw HTML body preferred (for downstream processing).
+            "both" — returns both HTML and text bodies with delimiters.
 
     Returns:
         str: The message details including subject, sender, date, Message-ID, recipients (To, Cc), and body content.
@@ -599,8 +636,8 @@ async def get_gmail_message_content(
     text_body = bodies.get("text", "")
     html_body = bodies.get("html", "")
 
-    # Format body content with HTML fallback
-    body_data = _format_body_content(text_body, html_body)
+    # Format body content
+    body_data = _format_body_content(text_body, html_body, body_format)
 
     # Extract attachment metadata
     attachments = _extract_attachments(payload)
@@ -645,6 +682,7 @@ async def get_gmail_messages_content_batch(
     message_ids: List[str],
     user_google_email: str,
     format: Literal["full", "metadata"] = "full",
+    body_format: Literal["text", "html", "both"] = "text",
 ) -> str:
     """
     Retrieves the content of multiple Gmail messages in a single batch request.
@@ -654,6 +692,10 @@ async def get_gmail_messages_content_batch(
         message_ids (List[str]): List of Gmail message IDs to retrieve (max 25 per batch).
         user_google_email (str): The user's Google email address. Required.
         format (Literal["full", "metadata"]): Message format. "full" includes body, "metadata" only headers.
+        body_format (Literal["text", "html", "both"]): Body output format (only applies when format="full").
+            "text" (default) — plain text, HTML converted via tag stripping.
+            "html" — raw HTML body preferred (for downstream processing).
+            "both" — returns both HTML and text bodies with delimiters.
 
     Returns:
         str: A formatted list of message contents including subject, sender, date, Message-ID, recipients (To, Cc), and body (if full format).
@@ -807,8 +849,8 @@ async def get_gmail_messages_content_batch(
                     text_body = bodies.get("text", "")
                     html_body = bodies.get("html", "")
 
-                    # Format body content with HTML fallback
-                    body_data = _format_body_content(text_body, html_body)
+                    # Format body content
+                    body_data = _format_body_content(text_body, html_body, body_format)
 
                     msg_output = (
                         f"Message ID: {mid}\nSubject: {subject}\nFrom: {sender}\n"
@@ -1391,13 +1433,16 @@ async def draft_gmail_message(
     return f"Draft created{attachment_info}! Draft ID: {draft_id}"
 
 
-def _format_thread_content(thread_data: dict, thread_id: str) -> str:
+def _format_thread_content(
+    thread_data: dict, thread_id: str, body_format: str = "text"
+) -> str:
     """
     Helper function to format thread content from Gmail API response.
 
     Args:
         thread_data (dict): Thread data from Gmail API
         thread_id (str): Thread ID for display
+        body_format (str): Body output format ("text", "html", "both")
 
     Returns:
         str: Formatted thread content
@@ -1442,8 +1487,8 @@ def _format_thread_content(thread_data: dict, thread_id: str) -> str:
         text_body = bodies.get("text", "")
         html_body = bodies.get("html", "")
 
-        # Format body content with HTML fallback
-        body_data = _format_body_content(text_body, html_body)
+        # Format body content
+        body_data = _format_body_content(text_body, html_body, body_format)
 
         # Add message to content
         content_lines.extend(
@@ -1480,7 +1525,10 @@ def _format_thread_content(thread_data: dict, thread_id: str) -> str:
 @require_google_service("gmail", "gmail_read")
 @handle_http_errors("get_gmail_thread_content", is_read_only=True, service_type="gmail")
 async def get_gmail_thread_content(
-    service, thread_id: str, user_google_email: str
+    service,
+    thread_id: str,
+    user_google_email: str,
+    body_format: Literal["text", "html", "both"] = "text",
 ) -> str:
     """
     Retrieves the complete content of a Gmail conversation thread, including all messages.
@@ -1488,6 +1536,10 @@ async def get_gmail_thread_content(
     Args:
         thread_id (str): The unique ID of the Gmail thread to retrieve.
         user_google_email (str): The user's Google email address. Required.
+        body_format (Literal["text", "html", "both"]): Body output format.
+            "text" (default) — plain text, HTML converted via tag stripping.
+            "html" — raw HTML body preferred (for downstream processing).
+            "both" — returns both HTML and text bodies with delimiters.
 
     Returns:
         str: The complete thread content with all messages formatted for reading.
@@ -1501,7 +1553,7 @@ async def get_gmail_thread_content(
         service.users().threads().get(userId="me", id=thread_id, format="full").execute
     )
 
-    return _format_thread_content(thread_response, thread_id)
+    return _format_thread_content(thread_response, thread_id, body_format)
 
 
 @server.tool()
@@ -1513,6 +1565,7 @@ async def get_gmail_threads_content_batch(
     service,
     thread_ids: List[str],
     user_google_email: str,
+    body_format: Literal["text", "html", "both"] = "text",
 ) -> str:
     """
     Retrieves the content of multiple Gmail threads in a single batch request.
@@ -1606,7 +1659,7 @@ async def get_gmail_threads_content_batch(
                     output_threads.append(f"⚠️ Thread {tid}: No data returned\n")
                     continue
 
-                output_threads.append(_format_thread_content(thread, tid))
+                output_threads.append(_format_thread_content(thread, tid, body_format))
 
     # Combine all threads with separators
     header = f"Retrieved {len(thread_ids)} threads:"

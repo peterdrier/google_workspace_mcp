@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sys
+import sys
 
 
 class EnhancedLogFormatter(logging.Formatter):
@@ -131,6 +132,13 @@ def setup_enhanced_logging(
 
     # Get the root logger
     root_logger = logging.getLogger()
+
+    # Ensure stderr supports UTF-8 (Windows cp1252 can't encode Unicode symbols)
+    if hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
     # Update existing console handlers
     for handler in root_logger.handlers:
