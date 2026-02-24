@@ -9,7 +9,33 @@ import logging
 import os
 import re
 import sys
-import sys
+
+
+class SafeStreamHandler(logging.StreamHandler):
+    """StreamHandler that never crashes on encoding errors.
+
+    On Windows, console streams default to cp1252 which can't encode many
+    Unicode characters (checkmarks, arrows, etc.).  The base StreamHandler
+    catches UnicodeEncodeError internally and routes it to handleError(),
+    which dumps an ugly traceback.  This subclass overrides emit() to
+    retry with ASCII-safe text on encoding failure, so the log message
+    still gets through cleanly.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = self.format(record)
+            stream = self.stream
+            try:
+                stream.write(msg + self.terminator)
+            except UnicodeEncodeError:
+                safe_msg = msg.encode("ascii", errors="replace").decode("ascii")
+                stream.write(safe_msg + self.terminator)
+            self.flush()
+        except RecursionError:
+            raise
+        except Exception:
+            self.handleError(record)
 
 
 class EnhancedLogFormatter(logging.Formatter):
@@ -133,31 +159,34 @@ def setup_enhanced_logging(
     # Get the root logger
     root_logger = logging.getLogger()
 
-    # Ensure stderr supports UTF-8 (Windows cp1252 can't encode Unicode symbols)
-    if hasattr(sys.stderr, "reconfigure"):
-        try:
-            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-
-    # Update existing console handlers
-    for handler in root_logger.handlers:
-        if isinstance(handler, logging.StreamHandler) and handler.stream.name in [
-            "<stderr>",
-            "<stdout>",
-        ]:
-            handler.setFormatter(formatter)
+    # Replace existing console StreamHandlers with SafeStreamHandlers
+    # so encoding errors can never crash logging, even for handlers
+    # added by libraries after startup.
+    for i, handler in enumerate(root_logger.handlers):
+        if (
+            isinstance(handler, logging.StreamHandler)
+            and not isinstance(handler, SafeStreamHandler)
+            and hasattr(handler.stream, "name")
+            and handler.stream.name in ["<stderr>", "<stdout>"]
+        ):
+            safe_handler = SafeStreamHandler(handler.stream)
+            safe_handler.setFormatter(formatter)
+            safe_handler.setLevel(handler.level)
+            for f in handler.filters:
+                safe_handler.addFilter(f)
+            root_logger.handlers[i] = safe_handler
 
     # If no console handler exists, create one
     console_handlers = [
         h
         for h in root_logger.handlers
         if isinstance(h, logging.StreamHandler)
+        and hasattr(h.stream, "name")
         and h.stream.name in ["<stderr>", "<stdout>"]
     ]
 
     if not console_handlers:
-        console_handler = logging.StreamHandler()
+        console_handler = SafeStreamHandler()
         console_handler.setFormatter(formatter)
         console_handler.setLevel(log_level)
         root_logger.addHandler(console_handler)

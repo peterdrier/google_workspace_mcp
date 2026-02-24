@@ -14,7 +14,7 @@ dotenv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 load_dotenv(dotenv_path=dotenv_path)
 
 from auth.oauth_config import reload_oauth_config, is_stateless_mode
-from core.log_formatter import EnhancedLogFormatter, configure_file_logging
+from core.log_formatter import EnhancedLogFormatter, SafeStreamHandler, configure_file_logging
 from core.utils import check_credentials_directory_permissions
 from core.server import server, set_transport_mode, configure_server_for_http
 from core.tool_registry import (
@@ -88,33 +88,28 @@ configure_file_logging()
 
 
 def configure_safe_logging():
-    """Configure safe Unicode handling for logging."""
+    """Replace console StreamHandlers with SafeStreamHandlers.
 
-    class SafeEnhancedFormatter(EnhancedLogFormatter):
-        """Enhanced ASCII formatter with additional Windows safety."""
-
-        def format(self, record):
-            try:
-                return super().format(record)
-            except UnicodeEncodeError:
-                # Fallback to ASCII-safe formatting
-                service_prefix = self._get_ascii_prefix(record.name, record.levelname)
-                safe_msg = (
-                    str(record.getMessage())
-                    .encode("ascii", errors="replace")
-                    .decode("ascii")
-                )
-                return f"{service_prefix} {safe_msg}"
-
-    # Replace all console handlers' formatters with safe enhanced ones
-    for handler in logging.root.handlers:
-        # Only apply to console/stream handlers, keep file handlers as-is
-        if isinstance(handler, logging.StreamHandler) and handler.stream.name in [
-            "<stderr>",
-            "<stdout>",
-        ]:
-            safe_formatter = SafeEnhancedFormatter(use_colors=True)
-            handler.setFormatter(safe_formatter)
+    UnicodeEncodeError happens in StreamHandler.emit() when stream.write()
+    hits characters that the stream's encoding (cp1252 on Windows) can't
+    handle.  Swapping formatters can't fix this because the error occurs
+    *after* format() returns.  SafeStreamHandler catches the error in
+    emit() and falls back to ASCII-safe output.
+    """
+    formatter = EnhancedLogFormatter(use_colors=True)
+    for i, handler in enumerate(logging.root.handlers):
+        if (
+            isinstance(handler, logging.StreamHandler)
+            and not isinstance(handler, SafeStreamHandler)
+            and hasattr(handler.stream, "name")
+            and handler.stream.name in ["<stderr>", "<stdout>"]
+        ):
+            safe_handler = SafeStreamHandler(handler.stream)
+            safe_handler.setFormatter(formatter)
+            safe_handler.setLevel(handler.level)
+            for f in handler.filters:
+                safe_handler.addFilter(f)
+            logging.root.handlers[i] = safe_handler
 
 
 # Configure safe logging
